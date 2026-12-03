@@ -5,60 +5,79 @@ import math
 import numpy as np
 from collections import deque
 
-# ===================== PARÁMETROS =====================
-ODOM_VERSION = 1                 # 1: getOdom | 2: getOdom2 | 3: getOdom3 (si existen en tu HAL)
+# PARÁMETROS 
+# 1: getOdom | 2: getOdom2 | 3: getOdom3
+ODOM_VERSION = 1
 
-# --- Mapa probabilístico ---
-H, W = 970, 1500                 # tamaño del mapa que exige la GUI
-P_OCUPADA, P_LIBRE = 0.7, 0.4    # modelo sensorial axial (p_apriori = 0.5 -> rho_apriori = 1)
-L_MIN, L_MAX = math.log(0.03), math.log(30.0)    # saturación: rho en [0.03, 30]
-OCC_OFFS = (0.0, 1.0)            # píxeles ocupados: el impacto y el siguiente (grosor del obstáculo)
-FREE_MARGIN_PIX = 2.0            # el rayo deja de marcar libre 2 píxeles antes del impacto
-MIN_DIST, MIN_GIRO = 0.10, 0.10  # solo se integra un barrido si hay movimiento (m, rad)
-W_MAP_MAX = 0.30                 # rad/s: no se integra el barrido si el robot gira más rápido
+# Mapa probabilístico 
+H = 970                          # alto del mapa (píxeles)
+W = 1500                         # ancho del mapa (píxeles)
+P_OCUPADA = 0.7                  # probabilidad de ocupado en el modelo axial
+P_LIBRE = 0.4                    # probabilidad de libre en el modelo axial
+L_MIN = math.log(0.03)           # saturación inferior de log-odds (rho = 0.03)
+L_MAX = math.log(30.0)           # saturación superior de log-odds (rho = 30)
+OCC_OFFS = (0.0, 1.0)            # píxeles ocupados: impacto y el siguiente (grosor)
+FREE_MARGIN_PIX = 2.0            # el rayo deja de marcar libre 2 px antes del impacto
+MIN_DIST = 0.10                  # m: movimiento mínimo para integrar un barrido
+MIN_GIRO = 0.10                  # rad: giro mínimo para integrar un barrido
+W_MAP_MAX = 0.30                 # rad/s: no se integra si el robot gira más rápido
 
-# --- Mapa grueso (bloques de K píxeles, ~0.17 m) ---
-K = 4
-GH, GW = H // K, W // K
-TH_OCC, TH_FREE = 1.0, -0.3      # log-odds para clasificar un píxel como ocupado / libre
-INFLA, INFLA_MIN = 6, 4          # margen de seguridad en bloques (~1 m) y margen de respaldo (~0.7 m)
+# Mapa grueso 
+K = 4                            # píxeles por bloque
+GH = H // K                      # alto del mapa grueso (bloques)
+GW = W // K                      # ancho del mapa grueso (bloques)
+TH_OCC = 1.0                     # log-odds para clasificar bloque ocupado
+TH_FREE = -0.3                   # log-odds para clasificar bloque libre
+INFLA = 6                        # margen de seguridad en bloques 
+INFLA_MIN = 4                    # margen de respaldo en bloques 
 
-# --- Exploración ---
-PARED_MIN_M = 6.0                # m: un conjunto de obstáculos de esta extensión cuenta como pared
+# Exploración 
+PARED_MIN_M = 6.0                # m: extensión mínima para considerar pared
 PARED_P = 3                      # factor de reducción del mapa para detectar paredes
-R_MAX = 14                       # bloques: banda de exploración pegada a las paredes (~2.4 m)
-BOLSA_RAD, BOLSA_GEN = 1, 3      # se ignoran zonas sin ver más finas que ~0.5 m (~1 m en modo EXPLORAR)
-FRONT_MARGIN = 3                 # bloques: una zona sin ver cuenta aunque esté a ~0.5 m de un obstáculo
-VISTA = 10                       # bloques: basta llegar a ~1.7 m de una zona sin ver para mirarla
+R_MAX = 14                       # bloques: banda de exploración pegada a paredes 
+BOLSA_RAD = 1                    # radio para eliminar zonas sin ver finas 
+BOLSA_GEN = 3                    # radio para eliminar zonas sin ver en EXPLORAR 
+FRONT_MARGIN = 3                 # bloques: margen frontal para zona sin ver 
+VISTA = 10                       # bloques: distancia para mirar una zona sin ver 
 PESO_GIRO = 12.0                 # coste (bloques) por radián de giro al elegir destino
-MIN_CARRIL = 4                   # recorrido recto mínimo (bloques) en la búsqueda inicial de pared
+MIN_CARRIL = 4                   # recorrido recto mínimo (bloques) al buscar pared
 LOOK = 7                         # bloques de anticipación sobre el camino
 
-# --- Control y seguridad ---
-X0, ANCHO = 0.32, 0.38           # m: semilargo y semiancho del corredor frontal del robot
-D_STOP, D_SLOW = 0.5, 1.2        # m: distancia frontal para escapar / para frenar
-V_MAX, V_MIN_FRAC = 1.1, 0.3     # velocidad máxima (m/s) y fracción mínima al frenar
-W_CURVA, W_TURN_MAX = 0.30, 1.5  # rad/s: corrección avanzando / giro parado
-GIRO_ON, GIRO_OFF = 0.6, 0.15    # rad: error para empezar / dejar de girar parado
+# Control y seguridad 
+X0 = 0.32                        # m: semilargo del corredor frontal del robot
+ANCHO = 0.38                     # m: semiancho del corredor frontal del robot
+D_STOP = 0.5                     # m: distancia frontal para escapar
+D_SLOW = 1.2                     # m: distancia frontal para empezar a frenar
+V_MAX = 1.1                      # m/s: velocidad máxima
+V_MIN_FRAC = 0.3                 # fracción mínima de velocidad al frenar
+W_CURVA = 0.30                   # rad/s: corrección avanzando
+W_TURN_MAX = 1.5                 # rad/s: giro parado máximo
+GIRO_ON = 0.6                    # rad: error para empezar a girar parado
+GIRO_OFF = 0.15                  # rad: error para dejar de girar parado
 
-# --- Escape, huida y atasco ---
-ESC_BACK, ESC_TURN_MAX = 10, 30  # iteraciones: marcha atrás / giro máximo
-D_LIBRE_ESC, D_ATRAS = 1.0, 0.40 # m: frente libre para terminar el escape / hueco detrás para retroceder
-RACHA_ESC, VENTANA_ESC = 3, 150  # 3 escapes en 15 s -> huida
+# Escape, huida y atasco 
+ESC_BACK = 10                    # iteraciones de marcha atrás en escape
+ESC_TURN_MAX = 30                # iteraciones de giro máximo en escape
+D_LIBRE_ESC = 1.0                # m: frente libre para terminar el escape
+D_ATRAS = 0.40                   # m: hueco detrás para retroceder
+RACHA_ESC = 3                    # escapes en VENTANA_ESC para activar huida
+VENTANA_ESC = 150                # iteraciones: ventana para contar escapes (15 s)
 HUIDA_IT = 20                    # iteraciones avanzando recto tras una racha
-T_ATASCO, D_ATASCO = 80, 0.35    # atasco: menos de 0.35 m recorridos en 8 s
+T_ATASCO = 80                    # iteraciones para detectar atasco (8 s)
+D_ATASCO = 0.35                  # m: recorrido mínimo en T_ATASCO para no atascarse
 IT_META_MAX = 250                # iteraciones máximas para llegar a una meta (25 s)
 
-# --- Constantes derivadas ---
+# Constantes derivadas 
 L_OCC = math.log(P_OCUPADA / (1 - P_OCUPADA))    # log(rho_obs) - log(rho_apriori)
-L_FREE = math.log(P_LIBRE / (1 - P_LIBRE))
+L_FREE = math.log(P_LIBRE / (1 - P_LIBRE))       # log(rho_free) - log(rho_apriori)
 log_odds = np.zeros((H, W), dtype=np.float32)    # 0 = desconocido (p = 0.5)
 LUT = (255.0 / (1.0 + np.exp(np.linspace(L_MIN, L_MAX, 256)))).astype(np.uint8)   # log-odds -> gris
 DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1))
-OFFSET, MIRROR = 0.0, 1          # ángulo del frente del láser y sentido de giro (se calibran al arrancar)
+OFFSET = 0.0                     # ángulo del frente del láser (se calibra al arrancar)
+MIRROR = 1                       # sentido de giro del láser (se calibra al arrancar)
 
 
-# ===================== UTILIDADES =====================
+# Utilidades
 def wrap(a):
     return math.atan2(math.sin(a), math.cos(a))
 
@@ -105,7 +124,7 @@ def angulos(laser):
     return MIRROR * (laser.minAngle + np.arange(n) * (laser.maxAngle - laser.minAngle) / n - OFFSET)
 
 
-# ===================== CALIBRACIÓN DEL LÁSER =====================
+# Calibración del láser 
 def nube(m, laser, off, mir):
     """Puntos de impacto de un barrido en el mundo (m) suponiendo frente=off y sentido=mir."""
     x, y, yaw, r = m
@@ -137,7 +156,7 @@ def calibrar_laser(muestras, laser):
     return combos[i] if p[i] >= 0.5 else (math.pi / 2, 1)     # sin información fiable: valor por defecto
 
 
-# ===================== MAPA PROBABILÍSTICO =====================
+# Mapa probabilístico
 def actualizar_mapa(laser, odom):
     """Integra un barrido con la regla de Bayes (suma de log-odds) y satura.
     Modelo axial: libre hasta FREE_MARGIN_PIX antes del impacto; ocupado en el impacto y OCC_OFFS más allá."""
@@ -178,7 +197,7 @@ def a_imagen():
     return LUT[idx]
 
 
-# ===================== MAPA GRUESO Y CAMINOS =====================
+# Mapa grueso y caminos
 def vecinos4(m):
     r = np.zeros_like(m)
     r[1:, :] |= m[:-1, :]
@@ -317,7 +336,7 @@ def destino(dist, mask, meta, odom, modo):
     return camino_hasta(dist, dest), dest, modo, None
 
 
-# ===================== EXPLORACIÓN PEGADA A LAS PAREDES =====================
+# Exploración pegada a las paredes
 def tramo_libre(mask, pos, d, evitar=None):
     """Bloques consecutivos de 'mask' desde pos en la dirección d (opcional: parar en lo ya visitado)."""
     n, r, c = 0, pos[0], pos[1]
@@ -378,7 +397,7 @@ def planificar_robusto(odom, meta, dir_, visitado, negra):
     return res if res[2] != "FIN" else planificar(odom, meta, dir_, visitado, negra, INFLA_MIN)
 
 
-# ===================== SENSORES Y CONTROL =====================
+# Sensores y control
 def sectores(laser):
     """Distancia libre delante y detrás (corredor del ancho del robot) y media a izquierda / derecha.
     Un obstáculo cuenta como 'delante' solo si está más allá de X0: una pared al costado no es frente."""
@@ -415,7 +434,7 @@ def marcar(mascara, celda, rad=VISTA):
     mascara[max(celda[0] - rad, 0):celda[0] + rad + 1, max(celda[1] - rad, 0):celda[1] + rad + 1] = True
 
 
-# ===================== PROGRAMA PRINCIPAL =====================
+# Programa principal
 origen, A = calibrar_mapa()
 A_inv = np.linalg.inv(A)
 PARED_MIN_C = max(4, int(math.ceil(PARED_MIN_M * np.linalg.norm(A, axis=0).mean() / (K * PARED_P))))
